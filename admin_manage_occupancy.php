@@ -1,0 +1,1166 @@
+<?php
+session_start();
+include "connection.php";
+
+// Check if admin is logged in
+if (!isset($_SESSION['user_id']) || $_SESSION['user_type'] !== 1) {
+    header('Location: ../a_user/user_login.php');
+    exit;
+}
+
+// Get admin info for header
+$userId = (int)$_SESSION['user_id'];
+$stmt = $conn->prepare(
+    'SELECT up.user_first_name, up.user_last_name
+    FROM users u
+    JOIN user_profile up ON u.user_id = up.user_id
+    WHERE u.user_id = ? AND u.user_type = 1
+    LIMIT 1'
+);
+$stmt->execute([$userId]);
+$admin = $stmt->fetch(PDO::FETCH_ASSOC);
+
+$firstName = htmlspecialchars($admin['user_first_name'] ?? 'Admin', ENT_QUOTES);
+$lastName  = htmlspecialchars($admin['user_last_name'] ?? '', ENT_QUOTES);
+
+// --- Search and Sort Logic ---
+$sort = isset($_GET['sort']) ? $_GET['sort'] : 'name_asc';
+$search = isset($_GET['search']) ? trim($_GET['search']) : '';
+
+// Determine ORDER BY clause
+switch ($sort) {
+    case 'name_desc':
+        $order = 'ei.evac_name DESC';
+        break;
+    case 'capacity_asc':
+        $order = 'ec.evac_capacity ASC';
+        break;
+    case 'capacity_desc':
+        $order = 'ec.evac_capacity DESC';
+        break;
+    default:
+        $order = 'ei.evac_name ASC';
+}
+
+// Build WHERE clause for search
+$params = [];
+$where = '';
+if ($search !== '') {
+    $where = "WHERE ei.evac_name LIKE :q OR ea.evac_barangay LIKE :q OR ea.evac_city LIKE :q OR ea.evac_province LIKE :q";
+    $params[':q'] = "%$search%";
+}
+
+try {
+    $stmt = $conn->prepare("
+        SELECT 
+            ei.evac_id, 
+            ei.evac_name, 
+            ea.evac_barangay, 
+            ea.evac_city, 
+            ea.evac_province, 
+            ec.evac_capacity
+        FROM evacuation_info ei
+        INNER JOIN evacuation_address ea ON ei.evac_id = ea.evac_id
+        INNER JOIN evacuation_capacity ec ON ei.evac_id = ec.evac_id
+        $where
+        ORDER BY $order
+    ");
+    $stmt->execute($params);
+    $evacs = $stmt->fetchAll(PDO::FETCH_ASSOC);
+} catch (PDOException $e) {
+    echo "Error: " . $e->getMessage();
+    exit;
+}
+?>
+
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <link rel="preconnect" href="https://fonts.googleapis.com">
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+    <link href="https://fonts.googleapis.com/css2?family=Inter:ital,opsz,wght@0,14..32,100..900;1,14..32,100..900&display=swap" rel="stylesheet">
+    <link href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.0/dist/css/bootstrap.min.css" rel="stylesheet" />
+    <script src="https://cdn.jsdelivr.net/npm/bootstrap@5.3.0/dist/js/bootstrap.bundle.min.js"></script>
+    <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
+        <link href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.0/dist/css/bootstrap.min.css" rel="stylesheet" />
+    <script src="https://cdn.jsdelivr.net/npm/bootstrap@5.3.0/dist/js/bootstrap.bundle.min.js"></script>
+    <script src="https://code.jquery.com/jquery-3.6.0.min.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/jspdf/2.5.1/jspdf.umd.min.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/jspdf-autotable/3.8.2/jspdf.plugin.autotable.min.js"></script>
+    <!-- <link rel="stylesheet" href="./styles/style_admin_occupancy.css"> -->
+    <title>Document</title>
+</head>
+<style>
+  
+  body {
+      overflow: hidden;
+      font-family: 'Inter';
+      height: 100vh;
+      width: 100%;
+      margin: 0;
+      padding: 0;
+      font-family: Inter;
+      /* background-color: rgb(219, 219, 219); */
+      /* background-color: rgb(60, 137, 100);  */
+      /* background: linear-gradient(to bottom, rgb(25, 27, 40),  rgb(9, 15, 41)); */
+      background: rgb(242, 242, 242);
+      box-sizing: border-box;
+  }
+aside {
+  display: flex;
+  flex-direction: column;
+  position: fixed;
+  width: 280px;
+  height: 100vh;
+  background: rgb(14, 31, 56);
+  color: white;
+  padding: 20px 5px 20px 8px;
+  /* margin: 10px; */
+  border-radius: 0 5px 5px 0;
+  box-shadow: 0 8px 20px rgba(0, 0, 0, 0.3);
+  transition: all 0.3s ease-in-out;
+}
+  aside.collapsed {
+    width: 80px;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    transition: all 0.3s ease-in-out;
+}
+
+  aside.collapsed .shelter_p,
+  aside.collapsed a span {
+      display: none; /* Hide text in the sidebar */
+  }
+
+  aside.collapsed .logout_btn {
+      width: 40px;
+      align-self: center;
+  }
+  aside.collapsed .logout_btn span {
+    display: none; /* Hide text in the logout button */
+  }
+
+  aside.collapsed .logout_btn img {
+    margin: 0;
+  }
+  img {
+      width: 35px;
+      height: 35px;
+      border-radius: 1px;
+  }
+  .logo_img {
+      border-radius: 100%;
+  }
+  .sidebar_top {
+      display: flex;
+      align-items: center;
+      margin: 20px 25px 0 25px;
+  }
+  .shelter_p {
+      font-size: 20px;
+      font-weight: 700;
+      margin: 0 0 0 10px;
+  }
+  .line {
+      width: 90%;
+      height: 1px;
+      background-color: white;
+      margin: 20px 10px 0 10px;
+  }
+  a {
+      text-decoration: none;
+      width: 98%;
+      height: 50px;
+      /* border: solid 1px white; */
+      align-content: center;
+      box-sizing: border-box;
+      padding-left: 13px;
+      /* margin-left: 10px; */
+      font-weight: 600;
+      color: white;
+      font-size: 15px;;
+      display: flex; 
+      align-items: center;
+      margin-bottom: 3px;
+  }
+  a:hover {
+      background-color: rgb(117, 126, 195);
+      transition: all 0.3s ease-in-out;
+      font-weight: 600;
+      border-radius: 20px;
+  }
+  .occupancy {
+      background-color: rgb(95, 102, 156);
+      transition: all 0.3s ease-in-out;
+      font-weight: 600;
+      border-radius: 20px;
+  }
+
+main {
+    margin-left: 280px;
+    height: 100vh;
+    transition: all 0.3s ease-in-out;
+}
+main.collapsed {
+  margin-left: 80px;
+}
+  header {
+      width: 100%;
+      height: 60px;
+      background-color: white;
+      /* border-radius: 50px; */
+      padding-right: 20px;
+      display: flex;
+      align-items: center;
+      justify-content: end;
+      box-shadow: 0px 0px 10px rgba(0, 0, 0, 0.1);
+  }
+  .logout_btn {
+      width: 150px;
+      height: 40px;
+      background-color: rgb(18, 29, 77);
+      border: none;
+      align-self: center;
+      color: white;
+      font-weight: 600;
+      font-size: 17px;
+      border-radius: 50px;
+      cursor: pointer;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      margin-top: 80px;
+      transition: all 0.2s;
+}
+
+.logout_btn:hover {
+  background-color: rgb(101, 69, 207);
+  box-shadow: 0 6px 8px rgba(0, 0, 0, 0.2); 
+  transform: translateY(-4px); 
+  font-weight: 600;
+}
+
+.logout_btn:active {
+  background-color: rgb(145, 126, 205);
+  font-weight: 600;
+  transform: translateY(7px);
+}
+  .image_icon {
+      margin-right: 10px;
+  }
+
+  .hamburger_icon {
+    margin-left: auto;
+    margin-right: 20px;
+    width: 30px;
+    cursor: pointer;
+    transition: background 0.3s;
+  }
+
+  .hamburger_icon:hover {
+    background-color: rgb(215, 215, 215);
+    border-radius: 8px;
+  }
+
+  table {
+    width: 100%;
+    border-collapse: collapse;
+    overflow: hidden;
+    border-radius: 12px;
+    box-shadow: 0 0 15px rgba(47, 0, 255, 0.2);
+  }
+
+  thead {
+    background-color: rgb(18, 29, 77); /* Gold */
+    color: #fafafa;
+  }
+
+  th, td {
+    padding: 10px 10px;
+    text-align: left;
+  }
+
+  tbody tr:nth-child(even) {
+    background-color:  rgb(255, 255, 255);
+    color: #2E2E2E;
+  }
+
+  tbody tr:nth-child(odd) {
+    background-color:  rgb(244, 244, 244); 
+    color: #2E2E2E;
+  }
+
+  th {
+    font-size: 16px;
+    letter-spacing: 1px;
+    height: 44.4px;
+  }
+
+  td {
+    font-size: 15px;
+    height: 61px;
+  }
+
+  #add_button {
+      margin: 0 0 20px 0;
+  }
+
+  .table-wrapper {
+    max-height: 550px; /* Scrolls vertically if content exceeds height */
+    overflow: hidden;
+    border-radius: 10px;
+  }
+  .action_div {
+      display: flex;
+      gap: 10px;
+      justify-content: center;
+      align-items: center;
+  }
+  .action {
+      width: 150px;
+  }
+  .edit_img, .delete_img {
+      width: 20px;
+      height: 25px;
+      margin-right: 5px;
+  }
+  
+  label {
+    font-size: 13px;
+    font-weight: 500;
+  }
+  .modal-dialog {
+    max-width: 800px;
+  }
+  .form-section {
+    margin-bottom: 15px;
+  }
+  @media (max-width: 768px) {
+    .modal-dialog {
+      max-width: 95%;
+    }
+  }
+  .input-wrapper {
+    position: relative;
+    width: 100%; 
+  }
+
+  .input-wrapper input {
+    width: 100%;
+    padding-right: 40px; 
+    box-sizing: border-box;
+  }
+
+  .eye-icon {
+    position: absolute;
+    right: 10px;
+    top: 50%;
+    transform: translateY(-50%);
+    cursor: pointer;
+  }
+
+  .eye-icon img {
+    width: 20px;
+    height: 20px;
+  }
+  .sidebar_down {
+    display: flex;
+    flex-direction: column;
+    margin-top: 20px;
+  }
+
+  .aside_logout {
+    width: 20px;
+    height: 20px;
+    margin-right: 5px;
+  }
+
+  .main_header {
+    display: flex;
+    justify-content: end;
+    align-items: center;
+    margin-bottom: 10px;
+    box-shadow: 0px 0px 10px rgba(0, 0, 0, 0.1);
+    margin: 0 0 10px 0;
+  }
+
+  .header_user_img {
+    width: 45px;
+    height: 45px;
+    border-radius: 100%;
+    margin: 10px;
+  }
+
+  .main_header_info {
+    display: flex;
+    flex-direction: column;
+    padding: 0 20px 0 0;
+  }
+
+.main_main_container {
+  /* display: flex;
+  flex-direction: column; */
+  background-color: white; 
+  height: 100vh; 
+  width: 100%; 
+  border-radius: 5px; 
+  box-shadow: 0px 0px 10px rgba(0, 0, 0, 0.1);
+  padding: 10px 30px 0 30px; 
+  box-sizing: border-box;
+}
+
+  .main_main_paragraph {
+    color: black;
+    font-size: 40px;
+    font-weight: 700;
+    margin: 10px 0 5px 0px;
+  }
+
+  #add_button {
+  width: auto; 
+  height: 40px; 
+  background-color: rgb(72, 56, 222); 
+  border: none; 
+  color: white; 
+  font-weight: 700; 
+  font-size: 15px; 
+  border-radius: 10px; 
+  cursor: pointer; 
+  display: flex; 
+  align-items: center; 
+  justify-content: center; 
+  padding: 0 15px; 
+  width: 100px;
+  box-shadow: 0 4px 6px rgba(0, 0, 0, 0.1); 
+  box-shadow: 0 4px 6px rgba(0, 0, 0, 0.1); 
+  transition: all 0.2s;
+  gap: 6px; 
+  }
+
+
+  #add_button:hover {
+  background-color: rgb(108, 96, 217); 
+  box-shadow: 0 6px 8px rgba(0, 0, 0, 0.2); 
+  transform: translateY(-4px); 
+}
+#add_button:active {
+        background-color: rgb(137, 123, 201);
+        box-shadow: none;
+        transform: translateY(7px);
+    }  
+  #add_button img {
+  width: 25px; 
+  height: 25px; 
+  }
+
+  .edit_btn {
+  width: auto; 
+  height: 40px; 
+  background-color: rgb(94, 201, 119); 
+  border: none; 
+  color: black; 
+  font-weight: 600; 
+  font-size: 15px; 
+  border-radius: 20px; 
+  cursor: pointer; 
+  display: flex; 
+  align-items: center; 
+  justify-content: center; 
+  padding: 0 15px; 
+  gap: 5px; 
+  box-shadow: 0 4px 6px rgba(0, 0, 0, 0.1); 
+  transition: all 0.3s ease-in-out; 
+}
+
+.edit_btn:hover {
+  color: rgb(0, 0, 0);
+  background-color: rgb(142, 214, 159); 
+  box-shadow: 0 6px 8px rgba(0, 0, 0, 0.2); 
+  transform: translateY(-2px); 
+}
+
+.edit_btn img {
+  width: 20px; 
+  height: 20px; 
+}
+.edit_btn:active {
+        background-color: rgb(123, 201, 162);
+        box-shadow: none;
+        transform: translateY(7px);
+    }  
+
+  .delete_btn {
+  width: auto; 
+  height: 40px; 
+  background-color: rgb(201, 94, 94); 
+  border: none; 
+  color: black; 
+  font-weight: 600; 
+  font-size: 15px; 
+  border-radius: 20px; 
+  cursor: pointer; 
+  display: flex; 
+  align-items: center; 
+  justify-content: center; 
+  padding: 0 15px; 
+  gap: 5px; 
+  box-shadow: 0 4px 6px rgba(0, 0, 0, 0.1); 
+  transition: all 0.3s ease-in-out; 
+  }
+  .delete_btn:hover {
+  background-color: rgb(214, 142, 142); 
+  box-shadow: 0 6px 8px rgba(0, 0, 0, 0.2); 
+  transform: translateY(-2px); 
+  }
+  .delete_btn img {
+  width: 20px; 
+  height: 20px; 
+  }
+     .pagination {
+  display: flex;
+  justify-content: center;
+  margin: 16px 0;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+
+.pagination button {
+  border: 1px solid #ccc;
+  background: #fff;
+  padding: 6px 10px;
+  cursor: pointer;
+  border-radius: 4px;
+}
+
+.pagination button.active {
+  background: #007bff;
+  color: #fff;
+  border-color: #007bff;
+}
+
+.pagination button:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+#occupancy_table td:not(:last-child),
+#occupancy_table th:not(:last-child) {
+  border-right: 1px solid #e0e0e0;
+}
+#occupancy_table th, #occupancy_table td {
+  border-bottom: 1px solid #e0e0e0;
+}
+#occupancy_table th,
+#occupancy_table td {
+  text-align: center;
+  vertical-align: middle;
+}
+  .add_search_div {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    margin-bottom: 20px;
+  }
+    .search_bar {
+    padding:8px; 
+    width:300px; 
+    border:1px solid #ccc; 
+    border-radius:5px;
+  }
+label {
+  font-size: 18px;
+  font-weight: 600;
+}
+ .download_btn {
+  width: 100px; 
+  height: 40px; 
+  background-color: rgb(21, 102, 107); 
+  border: none; 
+  color: white; 
+  font-weight: 700; 
+  font-size: 15px; 
+  border-radius: 10px; 
+  cursor: pointer; 
+  display: flex; 
+  align-items: center; 
+  justify-content: center; 
+  padding: 0 15px; 
+  box-shadow: 0 4px 6px rgba(0, 0, 0, 0.1); 
+  transition: all 0.2s;
+  gap: 1px;
+  margin-bottom: 35px;
+}
+      .download_btn:hover {
+  background-color: rgb(96, 207, 217); 
+  box-shadow: 0 6px 8px rgba(235, 175, 175, 0.2); 
+  transform: translateY(-4px); 
+  color: white;
+}
+.download_btn:active {
+        background-color: rgb(137, 123, 201);
+        box-shadow: none;
+        transform: translateY(7px);
+    }  
+  .download_btn img {
+  width: 25px; 
+  height: 25px; 
+  margin-right: 5px;
+  }
+  .download_btn:active {
+        background-color: rgb(137, 123, 201);
+        box-shadow: none;
+        transform: translateY(7px);
+    }  
+    .user-dropdown-container {
+  position: relative;
+  display: inline-block;
+  margin-right: 20px; /* adjust to taste */
+}
+
+.user-dropdown {
+  position: absolute;
+  right: 0;
+  top: 50px; /* Increase this value to move dropdown lower */
+  background: rgb(255, 255, 255);
+  border-radius: 15px;
+  box-shadow: 0 0px 10px rgba(0,0,0,0.15);
+  min-width: 140px;
+  display: none;
+  flex-direction: column;
+  z-index: 1000;
+  justify-content: center;
+}
+.user-dropdown-container {
+  margin-right: 10px;
+}
+
+.user-dropdown a {
+  padding: 10px 14px;
+  color: #333;
+  text-decoration: none;
+  font-size: 14px;
+  border-radius: 0;
+  display: flex;
+  align-self: center;
+  justify-content: center;
+}
+.user-dropdown a:hover {
+  background:rgb(232, 232, 232);
+}
+
+.user-dropdown-container.open .user-dropdown {
+  display: flex;
+}
+.user_info {
+  justify-content: center; 
+  align-items: center
+}
+.filter-wrapper {
+  position: relative;
+  display: inline-block;
+}
+
+.filter-btn {
+  padding: 8px 14px;
+  background-color: #2d3748;
+  color: white;
+  border: none;
+  border-radius: 6px;
+  font-weight: bold;
+  cursor: pointer;
+}
+
+.filter-panel {
+  position: absolute;
+  right: 0;
+  top: 45px;
+  width: 240px;
+  background-color: #fff;
+  box-shadow: 0 4px 16px rgba(0,0,0,0.2);
+  border-radius: 10px;
+  padding: 16px;
+  display: none;
+  z-index: 999;
+}
+
+.filter-title {
+  font-size: 18px;
+  font-weight: 600;
+  margin-bottom: 12px;
+  color: #2d3748;
+}
+
+.filter-section {
+  margin-bottom: 14px;
+}
+
+.filter-toggle {
+  background: none;
+  border: none;
+  font-size: 15px;
+  font-weight: 600;
+  color: #1a202c;
+  cursor: pointer;
+  display: flex;
+  justify-content: space-between;
+  width: 100%;
+  padding: 5px 0;
+}
+
+.filter-options {
+  margin-left: 10px;
+  margin-top: 6px;
+  display: none;
+}
+
+.filter-options label {
+  display: block;
+  font-size: 14px;
+  margin-top: 4px;
+  color: #4a5568;
+}
+.form-label, .form-check-label {
+  font-size: 16px;
+  font-weight: 500;
+}
+.modal-body {
+  padding: 0;
+}
+.my-4 {
+  margin: 10px 0;
+}
+.modal {
+  overflow: hidden;
+  left: 0;
+  top: -15px;
+}
+  </style>
+
+<body>
+<aside id="sidebar">
+            <img src="./images/menu.svg" class="hamburger_icon" id="hamburgerBtn">
+    <div class="sidebar_top">
+      <img class="logo_img" src="./images/shelter_final.png">
+      <p class="shelter_p">SHELTEREASE</p>
+    </div>
+    <div class="line"></div>
+
+    <div style="display: flex; flex-direction: column; margin-top: 20px;">
+      <a href="admin_manage_dashboard.php" class="dashboard">
+        <img src="./images/dashboard.svg" class="image_icon">
+        <span>Dashboard</span>
+      </a>
+      <a href="admin_manage_evac.php" class="manage_evac">
+        <img src="./images/evacuation_final.svg" class="image_icon">
+        <span>Manage Evacuation Center</span>
+      </a>
+      <a href="admin_manage_admin.php">
+        <img src="./images/admin_white.svg" class="image_icon">
+        <span>Manage Admin</span>
+      </a>
+      <a href="admin_manage_staff.php" class="manage_staff">
+        <img src="./images/staff.svg" class="image_icon">
+        <span>Manage Staff</span>
+      </a>
+      <a href="admin_manage_users.php" class="manage_users">
+        <img src="./images/residents_white.svg" class="image_icon">
+        <span>Manage Users</span>
+      </a>
+      <a href="admin_manage_occupancy.php" class="occupancy">
+        <img src="./images/occupancy.svg" class="image_icon">
+        <span>Occupancy</span>
+      </a>
+      <!-- <a href="admin_manage_reports.php" class="reports">
+        <img src="./images/reports.svg" class="image_icon">
+        <span>Reports</span>
+      </a>
+      <button class="logout_btn" onclick="logout()">
+        <img src="./images/logout.svg" style="width: 20px; height: 20px; margin-right: 5px;">
+        <span>LOGOUT</span>
+      </button> -->
+    </div>
+  </aside>
+
+
+    <main id="mainContent">
+        <header class="main_header">
+  <div style="display: flex; align-items: center; justify-content: center;">
+    <div class="user-dropdown-container" id="userDropdownContainer">
+      <div class="user_info" onclick="toggleUserDropdown()" style="cursor: pointer; ">
+        <img src="./images/user_person.jpg" alsst="User Image" style="width: 45px; height: 45px; border-radius: 100%;">
+      </div>
+      <div class="user-dropdown" id="userDropdown">
+        <a href="a_admin_edit_info.php?user_id=<?= urlencode($userId) ?>" 
+        class="edit-admin-btn"
+        style="border-radius: 15px 15px 0 0;">
+        Edit Info</a>
+        <a href="admin_logout.php" style="border-radius: 0 0 15px 15px;">Logout</a>
+      </div>
+    </div>
+    <div class="user_text" style="display: flex; flex-direction: column; padding: 0 20px 0 0;">
+      <span style="font-weight: 600;"><?= "$firstName $lastName" ?></span>
+      <span style="font-size: 13px">Admin</span>
+    </div>
+  </div>
+</header>
+
+<div class="modal fade" id="editModal" tabindex="-1" aria-labelledby="editModalLabel" aria-hidden="true">
+  <div class="modal-dialog" style="width: 500px;">
+    <div class="modal-content">
+      <!-- We'll replace the header/body/footer via AJAX -->
+      <div class="modal-header">
+        <h5 class="modal-title" id="editModalLabel">Edit Admin</h5>
+        <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Close"></button>
+      </div>
+      <div class="modal-body">
+        <!-- content loaded here -->
+        <div class="text-center py-4">Loading…</div>
+      </div>
+    </div>
+  </div>
+</div>
+
+        
+        <div class="main_main_container">
+            <div>
+              <p class="main_main_paragraph">Occupancy</p>
+            </div>
+
+            <div class="add_search_div">
+              <div style="display: flex; gap: 10px;">
+              <button type="button"
+                            class="download_btn"
+                            data-table="#occupancy_table">
+                      <img class="download_img" src="./images/download1.svg">
+                      PDF
+                  </button>
+                </div>
+
+                <div>
+                <!-- Filter Button -->
+                <div class="filter-wrapper">
+                  <img src="images/filter.svg" onclick="toggleFilter()" style="cursor: pointer;">
+
+                  <form id="sortForm" method="get">
+                    <div class="filter-panel" id="filterPanel">
+                      <h3 class="filter-title">Filter By</h3>
+
+                      <div class="filter-section">
+                        <button class="filter-toggle" type="button" onclick="toggleSub('evacName')">
+                          Evacuation Name <span>▼</span>
+                        </button>
+                        <div class="filter-options" id="evacName">
+                          <label>
+                            <input type="radio" name="sort" value="name_asc" onchange="submitForm()" <?= $sort === 'name_asc' ? 'checked' : '' ?>> A to Z
+                          </label>
+                          <label>
+                            <input type="radio" name="sort" value="name_desc" onchange="submitForm()" <?= $sort === 'name_desc' ? 'checked' : '' ?>> Z to A
+                          </label>
+                        </div>
+                      </div>
+
+                      <div class="filter-section">
+                        <button class="filter-toggle" type="button" onclick="toggleSub('evacCapacity')">
+                          Evacuation Capacity <span>▼</span>
+                        </button>
+                        <div class="filter-options" id="evacCapacity">
+                          <label>
+                            <input type="radio" name="sort" value="capacity_asc" onchange="submitForm()" <?= $sort === 'capacity_asc' ? 'checked' : '' ?>> Lowest to Highest
+                          </label>
+                          <label>
+                            <input type="radio" name="sort" value="capacity_desc" onchange="submitForm()" <?= $sort === 'capacity_desc' ? 'checked' : '' ?>> Highest to Lowest
+                          </label>
+                        </div>
+                      </div>
+                    </div>
+                  </form>
+                </div>
+                <div style="margin-bottom:1rem; position: relative; display: inline-block; width: 300px;">
+                  <input
+                      class="search_bar"
+                      type="text"
+                      id="searchInput"
+                      placeholder="Search by evacuation name"
+                      value="<?= htmlspecialchars($search) ?>"
+                      style="padding-left: 35px;"
+                  />
+                  <img src="./images/search.svg" style="width: 20px; height: 20px; position: absolute; top: 50%; left: 10px; transform: translateY(-50%);">
+                </div>
+                </div>
+            </div>
+
+
+
+
+
+            <div class="table-wrapper">
+                <table id="occupancy_table">
+                    <thead>
+                        <tr>
+                            <th>Evacuation Name</th>
+                            <th>Address</th>
+                            <th>Current Number of Evacuees</th>
+                            <th>Maximum Capacity</th>
+                        </tr>
+                    </thead>
+                        <tbody>
+                          <?php foreach ($evacs as $evac): ?>
+                            <tr>
+                            <td><?php echo htmlspecialchars($evac['evac_name']); ?></td>
+                            <td><?= htmlspecialchars($evac['evac_barangay'] . ', ' . $evac['evac_city'] . ', ' . $evac['evac_province']) ?></td>
+                                <td>None</td>
+                            <td><?php echo htmlspecialchars($evac['evac_capacity']); ?></td>
+                            </tr>
+                            <?php endforeach; ?>
+                        </tbody>
+                </table>
+                <div id="pagination" class="pagination"></div>
+            </div>
+        </div>
+    </main>
+
+  <script>
+  document.addEventListener('DOMContentLoaded', () => {
+    const table     = document.getElementById('occupancy_table').getElementsByTagName('tbody')[0];
+    const rows      = Array.from(table.rows);
+    const perPage   = 6;                // rows per page
+    const pagination = document.getElementById('pagination');
+    let currentPage = 1;
+    const totalPages = Math.ceil(rows.length / perPage);
+
+    function renderTablePage(page) {
+      // clamp
+      if (page < 1) page = 1;
+      if (page > totalPages) page = totalPages;
+      currentPage = page;
+
+      // hide all rows, then show only the slice for this page
+      rows.forEach((r, i) => {
+        r.style.display = (i >= (page-1)*perPage && i < page*perPage)
+                        ? '' 
+                        : 'none';
+      });
+
+      renderPaginationControls();
+    }
+
+    function renderPaginationControls() {
+      pagination.innerHTML = '';
+
+      // Previous button
+      const prev = document.createElement('button');
+      prev.textContent = '« Prev';
+      prev.disabled = currentPage === 1;
+      prev.onclick = () => renderTablePage(currentPage - 1);
+      pagination.appendChild(prev);
+
+      // Page number buttons
+      for (let i = 1; i <= totalPages; i++) {
+        const btn = document.createElement('button');
+        btn.textContent = i;
+        if (i === currentPage) btn.classList.add('active');
+        btn.onclick = () => renderTablePage(i);
+        pagination.appendChild(btn);
+      }
+
+      // Next button
+      const next = document.createElement('button');
+      next.textContent = 'Next »';
+      next.disabled = currentPage === totalPages;
+      next.onclick = () => renderTablePage(currentPage + 1);
+      pagination.appendChild(next);
+    }
+
+    // kick it off
+    renderTablePage(1);
+  });
+</script>
+
+<script>
+  document.addEventListener('DOMContentLoaded', () => {
+    const container = document.querySelector('.user-dropdown-container');
+    const avatar   = document.getElementById('userAvatar');
+
+    avatar.addEventListener('click', e => {
+      e.stopPropagation();
+      container.classList.toggle('open');
+    });
+
+    // close when clicking outside
+    document.addEventListener('click', () => {
+      container.classList.remove('open');
+    });
+  });
+
+    function toggleUserDropdown() {
+  document.getElementById("userDropdownContainer").classList.toggle("open");
+}
+
+// Close dropdown when clicking outside
+document.addEventListener('click', function(event) {
+  const container = document.getElementById("userDropdownContainer");
+  if (!container.contains(event.target)) {
+    container.classList.remove("open");
+  }
+});
+
+function toggleFilter() {
+  const panel = document.getElementById('filterPanel');
+  panel.style.display = panel.style.display === 'block' ? 'none' : 'block';
+}
+
+function toggleSub(id) {
+  const el = document.getElementById(id);
+  el.style.display = el.style.display === 'block' ? 'none' : 'block';
+}
+
+function submitForm() {
+  document.getElementById('sortForm').submit();
+}
+
+    const input = document.getElementById('searchInput');
+    const tbody = document.querySelector('#occupancy_table tbody');
+
+    let timeout = null;
+    input.addEventListener('input', () => {
+      clearTimeout(timeout);
+      timeout = setTimeout(() => {
+        const q = encodeURIComponent(input.value.trim());
+        fetch('admin_search_occupancy.php?search=' + q)
+          .then(res => res.text())
+          .then(html => { tbody.innerHTML = html })
+          .catch(err => console.error('Search error:', err));
+      }, 300);
+    });
+
+
+</script>
+
+</body>
+
+<script>
+  function deletes(evac_id) {
+        const c = confirm("Are you sure you want to delete this evacuation center?");
+        if (c) {
+            window.location = "admin_delete.php?evac_id=" + evac_id;
+        }
+    }
+
+    
+    const hamburgerBtn = document.getElementById('hamburgerBtn');
+    const sidebar = document.getElementById('sidebar');
+    const main = document.getElementById('mainContent');
+
+    hamburgerBtn.addEventListener('click', () => {
+      sidebar.classList.toggle('collapsed');
+      main.classList.toggle('collapsed');
+    });
+
+    function logout() {
+        window.location.href = "../a_user/user_login.php";
+    }
+    //DOWNLOAD PDFFFFFF
+    document.addEventListener('DOMContentLoaded', () => {
+    const downloadButtons = document.querySelectorAll('.download_btn');
+
+    downloadButtons.forEach(button => {
+        button.addEventListener('click', () => {
+            const tableSelector = button.getAttribute('data-table');
+            if (!tableSelector) {
+                alert('Invalid configuration for download button.');
+                return;
+            }
+
+            // Clone the table so we can safely modify it
+            const table = document.querySelector(tableSelector);
+            if (!table) {
+                alert('Table not found.');
+                return;
+            }
+            const tableClone = table.cloneNode(true);
+
+            // Remove the "Action" column (header and cells)
+            const actionIndex = Array.from(tableClone.querySelectorAll('th')).findIndex(th => th.classList.contains('action'));
+            if (actionIndex !== -1) {
+                // Remove header
+                tableClone.querySelectorAll('th')[actionIndex].remove();
+                // Remove cells in each row
+                tableClone.querySelectorAll('tr').forEach(row => {
+                    const cells = row.querySelectorAll('td, th');
+                    if (cells[actionIndex]) cells[actionIndex].remove();
+                });
+            }
+
+            // Generate the PDF
+            const { jsPDF } = window.jspdf;
+            const docPDF = new jsPDF();
+
+            docPDF.setFontSize(16);
+            docPDF.setFont('helvetica', 'bold');
+            docPDF.text('ShelterEase Evacuation Centers Report', 14, 20);
+
+            docPDF.autoTable({
+                html: tableClone,
+                startY: 30,
+                theme: 'striped',
+                styles: {
+                    font: 'helvetica',
+                    fontSize: 7,
+                    cellPadding: 2,
+                    textColor: [33, 33, 33],
+                    lineColor: [200, 200, 200],
+                    lineWidth: 0.3,
+                },
+                headStyles: {
+                    fillColor: [63, 81, 181],
+                    textColor: 255,
+                    fontStyle: 'bold',
+                    halign: 'center', // Center header text
+                },
+                bodyStyles: {
+                    halign: 'center', // Center body text
+                },
+                alternateRowStyles: {
+                    fillColor: [245, 245, 245],
+                },
+                margin: { top: 20, left: 14, right: 14, bottom: 20 },
+            });
+
+            docPDF.save('occupancy_report.pdf');
+        });
+    });
+});
+
+</script>
+
+<script>
+  // Using jQuery
+$(document).on('click', '.edit-admin-btn', function(e) {
+  e.preventDefault();
+  const url = $(this).attr('href');
+  const $modal = $('#editModal');
+  $modal.modal('show');
+  // Load the form HTML from your PHP into the modal-body
+  $modal.find('.modal-body').load(url + ' #editForm', function() {
+    // Attach submit handler after form is loaded
+    $('#editForm').on('submit', function(e) {
+      e.preventDefault();
+      const $form = $(this);
+      $.post('admin_update_admin.php', $form.serialize(), function(resp) {
+        if (resp.success) {
+          // Hide modal using Bootstrap 5 API
+          const modalEl = document.getElementById('editModal');
+          const modalInstance = bootstrap.Modal.getInstance(modalEl);
+          if (modalInstance) modalInstance.hide();
+          location.reload();
+        } else {
+          alert('Error: ' + resp.error);
+        }
+      }, 'json');
+    });
+  });
+});
+</script>
+</html>
